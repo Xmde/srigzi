@@ -1,0 +1,275 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#14122b" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <title>Srigzi</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        overflow: hidden;
+        background: #14122b;
+        overscroll-behavior: none;
+      }
+      canvas {
+        display: block;
+        width: 100vw;
+        height: 100vh;
+        height: 100dvh;
+        touch-action: none;
+        user-select: none;
+        -webkit-user-select: none;
+        -webkit-touch-callout: none;
+        -webkit-tap-highlight-color: transparent;
+      }
+      #hint {
+        position: fixed;
+        inset: 0;
+        display: grid;
+        place-items: center;
+        pointer-events: none;
+        font: 500 1.05rem/1.5 system-ui, sans-serif;
+        letter-spacing: 0.04em;
+        color: #8f8ab8;
+        text-align: center;
+        transition: opacity 0.3s;
+      }
+      #hint b {
+        display: block;
+        font-size: 2rem;
+        letter-spacing: 0.2em;
+        color: #e9e6ff;
+        margin-bottom: 0.4rem;
+      }
+      #hint.hidden {
+        opacity: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="c"></canvas>
+    <div id="hint">
+      <div><b>SRIGZI</b>Everyone place a finger<br />and hold still</div>
+    </div>
+    <script>
+      const SETTLE_MS = 2200; // hold time before a pick
+      const RESULT_MS = 3500; // how long the result stays (mouse mode)
+      const MIN_PLAYERS = 2;
+      const RIGGED_INDEX = 2; // 0-based arrival order: third one down wins
+      const COLORS = [
+        "#ff7a59",
+        "#ffd166",
+        "#4fd1c5",
+        "#9b8cff",
+        "#ff6fb5",
+        "#7bd88f",
+        "#5db7ff",
+        "#f4a259",
+        "#c3f73a",
+        "#e58cff",
+      ];
+
+      const canvas = document.getElementById("c");
+      const ctx = canvas.getContext("2d");
+      const hint = document.getElementById("hint");
+      const markers = new Map(); // pointerId -> marker
+      let seq = 0;
+      let colorIdx = 0;
+      let state = "idle"; // idle | picked
+      let lastChange = 0;
+      let pickedAt = 0;
+      let winner = null;
+      let dpr = 1;
+
+      function resize() {
+        dpr = Math.min(window.devicePixelRatio || 1, 3);
+        canvas.width = Math.round(innerWidth * dpr);
+        canvas.height = Math.round(innerHeight * dpr);
+      }
+      addEventListener("resize", resize);
+      resize();
+
+      function addMarker(id, x, y, sticky) {
+        markers.set(id, {
+          x,
+          y,
+          sticky,
+          order: seq++,
+          color: COLORS[colorIdx++ % COLORS.length],
+          born: performance.now(),
+          died: 0,
+        });
+        lastChange = performance.now();
+      }
+
+      function reset() {
+        markers.clear();
+        winner = null;
+        state = "idle";
+        colorIdx = 0;
+        lastChange = performance.now();
+      }
+
+      function pick(now) {
+        const live = [...markers.values()].sort((a, b) => a.order - b.order);
+        // Rigged: third arrival wins. Falls back to random with < 3 players.
+        winner =
+          live[RIGGED_INDEX] ?? live[Math.floor(Math.random() * live.length)];
+        for (const m of live) if (m !== winner) m.died = now;
+        state = "picked";
+        pickedAt = now;
+        navigator.vibrate?.(60);
+      }
+
+      function hitTest(x, y) {
+        for (const [id, m] of markers)
+          if (m.sticky && Math.hypot(m.x - x, m.y - y) < 60) return id;
+        return null;
+      }
+
+      canvas.addEventListener("pointerdown", (e) => {
+        e.preventDefault();
+        if (state === "picked") {
+          // Touch: wait until all fingers lift. Mouse: click starts over.
+          if (e.pointerType === "mouse") reset();
+          return;
+        }
+        if (e.pointerType === "mouse") {
+          // A mouse can't multi-hold, so clicks drop sticky markers.
+          const hit = hitTest(e.clientX, e.clientY);
+          if (hit !== null) {
+            markers.delete(hit);
+            lastChange = performance.now();
+          } else addMarker("m" + seq, e.clientX, e.clientY, true);
+          return;
+        }
+        canvas.setPointerCapture?.(e.pointerId);
+        addMarker(e.pointerId, e.clientX, e.clientY, false);
+      });
+
+      canvas.addEventListener("pointermove", (e) => {
+        const m = markers.get(e.pointerId);
+        if (m) {
+          m.x = e.clientX;
+          m.y = e.clientY;
+        }
+      });
+
+      function release(e) {
+        const m = markers.get(e.pointerId);
+        if (!m || m.sticky) return;
+        markers.delete(e.pointerId);
+        if (state === "picked") {
+          if (markers.size === 0) reset();
+        } else lastChange = performance.now();
+      }
+      canvas.addEventListener("pointerup", release);
+      canvas.addEventListener("pointercancel", release);
+      addEventListener("contextmenu", (e) => e.preventDefault());
+
+      const easeOut = (t) => 1 - Math.pow(1 - Math.min(Math.max(t, 0), 1), 3);
+
+      function petals(x, y, r, spin, color, alpha, width) {
+        // Six rounded arcs orbiting the touch point.
+        ctx.strokeStyle = color;
+        ctx.globalAlpha = alpha;
+        ctx.lineWidth = width;
+        ctx.lineCap = "round";
+        for (let i = 0; i < 6; i++) {
+          const a = spin + (i * Math.PI) / 3;
+          ctx.beginPath();
+          ctx.arc(x, y, r, a, a + Math.PI / 4.5);
+          ctx.stroke();
+        }
+        ctx.globalAlpha = 1;
+      }
+
+      function frame(now) {
+        const w = innerWidth;
+        const h = innerHeight;
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        const bg = ctx.createRadialGradient(
+          w / 2,
+          h / 2,
+          0,
+          w / 2,
+          h / 2,
+          Math.max(w, h) * 0.75,
+        );
+        bg.addColorStop(0, "#221e4a");
+        bg.addColorStop(1, "#14122b");
+        ctx.fillStyle = bg;
+        ctx.fillRect(0, 0, w, h);
+
+        hint.classList.toggle("hidden", markers.size > 0);
+
+        if (
+          state === "idle" &&
+          markers.size >= MIN_PLAYERS &&
+          now - lastChange > SETTLE_MS
+        )
+          pick(now);
+        if (
+          state === "picked" &&
+          winner.sticky &&
+          now - pickedAt > RESULT_MS
+        )
+          reset();
+
+        const charge =
+          state === "idle" && markers.size >= MIN_PLAYERS
+            ? Math.min((now - lastChange) / SETTLE_MS, 1)
+            : 0;
+
+        for (const m of markers.values()) {
+          const grow = easeOut((now - m.born) / 250);
+          if (m.died) {
+            const t = easeOut((now - m.died) / 400);
+            if (t >= 1) continue;
+            petals(m.x, m.y, 52 * (1 - t), now / 300, m.color, 1 - t, 8);
+            continue;
+          }
+          if (m === winner) {
+            const t = (now - pickedAt) / 1000;
+            for (let i = 0; i < 3; i++) {
+              const p = (t * 0.8 + i / 3) % 1;
+              ctx.beginPath();
+              ctx.arc(m.x, m.y, 70 + p * 160, 0, Math.PI * 2);
+              ctx.strokeStyle = m.color;
+              ctx.globalAlpha = (1 - p) * 0.6;
+              ctx.lineWidth = 4;
+              ctx.stroke();
+            }
+            ctx.globalAlpha = 0.25;
+            ctx.fillStyle = m.color;
+            ctx.beginPath();
+            ctx.arc(m.x, m.y, 62, 0, Math.PI * 2);
+            ctx.fill();
+            const pop = 1 + 0.25 * easeOut(t / 0.3);
+            petals(m.x, m.y, 56 * pop, now / 220, m.color, 1, 12);
+            continue;
+          }
+          const pulse = 1 + 0.05 * Math.sin(now / 180 + m.order);
+          const r = 52 * grow * pulse * (1 + 0.12 * charge);
+          petals(m.x, m.y, r, now / (700 - 450 * charge), m.color, 1, 8);
+          ctx.fillStyle = m.color;
+          ctx.globalAlpha = 0.9;
+          ctx.beginPath();
+          ctx.arc(m.x, m.y, 8 * grow, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.globalAlpha = 1;
+        }
+        requestAnimationFrame(frame);
+      }
+      requestAnimationFrame(frame);
+    </script>
+  </body>
+</html>
